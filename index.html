@@ -927,16 +927,31 @@ function mesclarExcluidos(local, remoto) {
     return resultado;
 }
 
-function salvarNaNuvem() {
+// Quanto tempo guardar um item já apagado antes de esquecê-lo de vez.
+// Precisa ser tempo suficiente pra garantir que TODOS os aparelhos já
+// sincronizaram a exclusão pelo menos uma vez — 45 dias é bem folgado
+// pra um app de uso diário do casal.
+const DIAS_RETENCAO_TOMBSTONE = 45;
+function podarTumbasAntigas(lista) {
+    const limite = Date.now() - DIAS_RETENCAO_TOMBSTONE * 24 * 60 * 60 * 1000;
+    return lista.filter(item => !(item.excluido && (item.atualizadoEm || 0) < limite));
+}
+
+// Sem isso, cada exclusão/edição feita ao longo dos meses ficava pra sempre
+// dentro do documento que vai pra nuvem (mesmo já filtrada da tela) — o
+// documento só cresce, nunca encolhe, e cada sincronização baixa e sobe
+// esse histórico inteiro. Depois de meses de uso isso é o que deixava o
+// app cada vez mais lento pra abrir qualquer mês.
+function salvarNaNuvemAgora() {
     if (!syncAtivo || !syncDocRef) return;
     syncSalvandoAgora = true;
     syncDocRef.get().then(snap => {
         const remoto = (snap.exists && snap.data()) ? snap.data() : {};
 
-        const dbComTumba    = mesclarComTombstones(db_geral, remoto.db);
-        const devComTumba   = mesclarComTombstones(devedores_lista, remoto.dev);
-        const rendaComTumba = mesclarComTombstones(renda_lista, remoto.renda);
-        const invComTumba   = mesclarComTombstones(inv_lista, remoto.inv);
+        const dbComTumba    = podarTumbasAntigas(mesclarComTombstones(db_geral, remoto.db));
+        const devComTumba   = podarTumbasAntigas(mesclarComTombstones(devedores_lista, remoto.dev));
+        const rendaComTumba = podarTumbasAntigas(mesclarComTombstones(renda_lista, remoto.renda));
+        const invComTumba   = podarTumbasAntigas(mesclarComTombstones(inv_lista, remoto.inv));
 
         devedores_nomes_excluidos = mesclarExcluidos(devedores_nomes_excluidos, remoto.devNomesExc);
         cartoes_nomes_excluidos   = mesclarExcluidos(cartoes_nomes_excluidos, remoto.cartoesExc);
@@ -949,8 +964,9 @@ function salvarNaNuvem() {
         categorias_nomes     = mesclarListaDeStrings(categorias_nomes, remoto.cats, categorias_excluidas);
         categorias_cores     = mesclarObjetoSimples(categorias_cores, remoto.catsCores);
 
-        // O que vai pra nuvem inclui os "excluído" (tombstones), pra exclusão propagar
-        // corretamente pros outros aparelhos. O que fica na tela/local já vem sem eles.
+        // O que vai pra nuvem inclui os "excluído" (tombstones) recentes, pra
+        // exclusão propagar corretamente pros outros aparelhos. Os antigos já
+        // foram podados acima. O que fica na tela/local já vem sem nenhum.
         const carimbo = Date.now();
         const estadoParaGravar = {
             db: dbComTumba,
@@ -998,6 +1014,17 @@ function salvarNaNuvem() {
     }).finally(() => {
         setTimeout(() => { syncSalvandoAgora = false; }, 800);
     });
+}
+
+// Várias edições em sequência rápida (ex: copiar fixos + trocar de mês +
+// editar um campo) antes só disparavam uma viagem completa à nuvem cada
+// uma — agora esperam meio segundo de silêncio e viram uma única viagem.
+// Os dados já ficam salvos no aparelho (localStorage) na hora, antes disso;
+// só a parte de rede que espera um pouquinho pra agrupar.
+let _timerSalvarNaNuvem = null;
+function salvarNaNuvem() {
+    clearTimeout(_timerSalvarNaNuvem);
+    _timerSalvarNaNuvem = setTimeout(salvarNaNuvemAgora, 500);
 }
 
 // Usada quando chega uma mudança da nuvem (abertura do app ou vinda de outro aparelho).
